@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>277X 到站</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="277X 到站">
+<link rel="apple-touch-icon" href="icon.png">
+<style>
+  :root{
+    --bg:#0a0a0c;
+    --panel:#131316;
+    --panel-line:#242024;
+    --amber:#ffb302;
+    --amber-dim:#7a5700;
+    --kmb-red:#d31621;
+    --grey:#6b6b6f;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; padding:0; background:var(--bg); color:var(--amber);
+    font-family:-apple-system, BlinkMacSystemFont, "PingFang HK", "Helvetica Neue", sans-serif;
+    min-height:100vh;}
+  .mono{font-family: ui-monospace, "SF Mono", "Courier New", monospace;}
+
+  header{display:flex; align-items:center; gap:10px; padding:16px 16px 8px;}
+  .badge{background:var(--kmb-red); color:#fff; font-weight:800; letter-spacing:1px;
+    padding:4px 10px; border-radius:4px; font-size:15px;}
+  header h1{font-size:15px; font-weight:600; color:#e6e6e6; margin:0; flex:1;}
+  header .gear{background:none; border:1px solid var(--panel-line); color:var(--grey);
+    border-radius:8px; padding:6px 10px; font-size:13px;}
+
+  main{padding:8px 14px 28px; display:flex; flex-direction:column; gap:14px;}
+
+  .board{background:var(--panel); border:1px solid var(--panel-line); border-radius:14px;
+    padding:16px 16px 14px; position:relative; overflow:hidden;}
+  .board::before{content:""; position:absolute; inset:0;
+    background:repeating-linear-gradient(180deg, rgba(255,179,2,0.025) 0px, rgba(255,179,2,0.025) 1px, transparent 1px, transparent 3px);
+    pointer-events:none;}
+  .board .dir-label{font-size:12px; color:var(--grey); letter-spacing:.5px; margin-bottom:2px;}
+  .board .stop-name{font-size:16px; color:#f0f0f0; font-weight:600; margin-bottom:12px;}
+  .etas{display:flex; gap:10px;}
+  .eta-slot{flex:1; background:#000; border-radius:10px; padding:12px 8px; text-align:center;
+    border:1px solid #1c1c1f;}
+  .eta-slot .n{font-size:11px; color:var(--amber-dim); letter-spacing:2px; margin-bottom:4px;}
+  .eta-slot .mins{font-size:40px; font-weight:700; line-height:1; animation:flicker 4s infinite;}
+  .eta-slot .mins.soon{color:#ff5a3d; text-shadow:0 0 12px rgba(255,90,61,.5);}
+  .eta-slot .unit{font-size:12px; color:var(--amber-dim); margin-top:4px;}
+  .eta-slot.empty .mins{font-size:15px; color:var(--grey); animation:none;}
+  @keyframes flicker{
+    0%,100%{opacity:1;} 92%{opacity:1;} 94%{opacity:.85;} 96%{opacity:1;}
+  }
+  @media (prefers-reduced-motion: reduce){ .mins{animation:none !important;} }
+
+  .updated{text-align:center; font-size:11px; color:var(--grey); margin-top:2px;}
+  .refresh-btn{display:block; margin:4px auto 0; background:none; border:none; color:var(--amber-dim);
+    font-size:12px; padding:6px 12px;}
+
+  /* Setup screen */
+  #setup{padding:14px;}
+  #setup .step{margin-bottom:22px;}
+  #setup .step h2{font-size:14px; color:#f0f0f0; margin:0 0 8px;}
+  #setup input[type=text]{width:100%; background:var(--panel); border:1px solid var(--panel-line);
+    color:#eee; border-radius:8px; padding:10px 12px; font-size:15px; margin-bottom:8px;}
+  .stop-list{max-height:220px; overflow-y:auto; border:1px solid var(--panel-line); border-radius:8px;}
+  .stop-item{padding:10px 12px; font-size:14px; color:#ddd; border-bottom:1px solid #1c1c1f;}
+  .stop-item:last-child{border-bottom:none;}
+  .stop-item.sel{background:var(--kmb-red); color:#fff; font-weight:700;}
+  .save-btn{width:100%; background:var(--amber); color:#000; font-weight:800; border:none;
+    border-radius:10px; padding:14px; font-size:16px; margin-top:6px;}
+  .save-btn:disabled{opacity:.35;}
+  .status{color:var(--grey); font-size:13px; text-align:center; padding:30px 10px;}
+  .err{color:#ff6a52; font-size:13px; text-align:center; padding:10px;}
+</style>
+</head>
+<body>
+
+<div id="setup" style="display:none">
+  <header style="padding:16px 0 4px;">
+    <div class="badge">277X</div>
+    <h1>選擇你的兩個方向站</h1>
+  </header>
+  <div id="setupBody" class="status">載入班次資料中…</div>
+</div>
+
+<div id="app" style="display:none">
+  <header>
+    <div class="badge">277X</div>
+    <h1 id="pageTitle">到站時間</h1>
+    <button class="gear" id="gearBtn">設定</button>
+  </header>
+  <main id="boards"></main>
+  <div class="updated" id="updatedAt"></div>
+  <button class="refresh-btn" id="refreshBtn">立即重新整理</button>
+</div>
+
+<script>
+const ROUTE = "277X";
+const BASE = "https://data.etabus.gov.hk/v1/transport/kmb";
+const STORE_KEY = "bus277x_config_v1";
+const STOPS_CACHE_KEY = "bus277x_stopcache_v1";
+const CACHE_TTL = 1000*60*60*24; // 1 day
+
+async function fetchJSON(url){
+  const r = await fetch(url);
+  if(!r.ok) throw new Error("HTTP "+r.status);
+  const j = await r.json();
+  return j.data;
+}
+
+async function findServiceType(direction){
+  for(const st of ["1","2","3"]){
+    try{
+      const data = await fetchJSON(`${BASE}/route-stop/${ROUTE}/${direction}/${st}`);
+      if(data && data.length) return {serviceType:st, stops:data};
+    }catch(e){ /* try next */ }
+  }
+  return null;
+}
+
+async function getRouteInfo(direction, serviceType){
+  try{
+    return await fetchJSON(`${BASE}/route/${ROUTE}/${direction}/${serviceType}`);
+  }catch(e){ return null; }
+}
+
+async function getStopName(stopId){
+  try{
+    const d = await fetchJSON(`${BASE}/stop/${stopId}`);
+    return d ? d.name_tc : stopId;
+  }catch(e){ return stopId; }
+}
+
+function loadConfig(){
+  try{ return JSON.parse(localStorage.getItem(STORE_KEY)); }catch(e){ return null; }
+}
+function saveConfig(cfg){ localStorage.setItem(STORE_KEY, JSON.stringify(cfg)); }
+
+function loadStopCache(){
+  try{
+    const c = JSON.parse(localStorage.getItem(STOPS_CACHE_KEY));
+    if(c && (Date.now()-c.ts) < CACHE_TTL) return c;
+  }catch(e){}
+  return null;
+}
+
+// ---------- Setup screen ----------
+let setupData = null; // {outbound:{serviceType,stops:[{stop,name}],route}, inbound:{...}}
+let picked = {outbound:null, inbound:null};
+
+async function buildSetupData(){
+  const cached = loadStopCache();
+  if(cached){ setupData = cached.payload; return; }
+
+  const [out, inb] = await Promise.all([findServiceType("outbound"), findServiceType("inbound")]);
+  if(!out || !inb) throw new Error("找不到 277X 路線資料");
+
+  const [outRoute, inRoute] = await Promise.all([
+    getRouteInfo("outbound", out.serviceType),
+    getRouteInfo("inbound", inb.serviceType)
+  ]);
+
+  const outNames = await Promise.all(out.stops.map(s=>getStopName(s.stop)));
+  const inNames = await Promise.all(inb.stops.map(s=>getStopName(s.stop)));
+
+  setupData = {
+    outbound:{serviceType:out.serviceType, route:outRoute,
+      stops: out.stops.map((s,i)=>({stop:s.stop, seq:s.seq, name:outNames[i]}))},
+    inbound:{serviceType:inb.serviceType, route:inRoute,
+      stops: inb.stops.map((s,i)=>({stop:s.stop, seq:s.seq, name:inNames[i]}))}
+  };
+  localStorage.setItem(STOPS_CACHE_KEY, JSON.stringify({ts:Date.now(), payload:setupData}));
+}
+
+function renderSetup(){
+  const body = document.getElementById("setupBody");
+  const dirLabel = (info) => info.route ? `往 ${info.route.dest_tc}` : "";
+
+  body.innerHTML = "";
+  ["outbound","inbound"].forEach(dirKey=>{
+    const info = setupData[dirKey];
+    const step = document.createElement("div");
+    step.className = "step";
+    step.innerHTML = `
+      <h2>${dirKey==="outbound"?"①":"②"} ${dirLabel(info)}</h2>
+      <input type="text" placeholder="輸入站名關鍵字搜尋…" data-dir="${dirKey}" class="filterInput">
+      <div class="stop-list" data-dir="${dirKey}"></div>
+    `;
+    body.appendChild(step);
+  });
+
+  const saveBtn = document.createElement("button");
+  saveBtn.className = "save-btn";
+  saveBtn.textContent = "儲存設定";
+  saveBtn.disabled = true;
+  saveBtn.id = "saveBtn";
+  body.appendChild(saveBtn);
+
+  function renderList(dirKey, filter=""){
+    const listEl = body.querySelector(`.stop-list[data-dir="${dirKey}"]`);
+    const stops = setupData[dirKey].stops.filter(s => !filter || s.name.includes(filter));
+    listEl.innerHTML = "";
+    stops.forEach(s=>{
+      const item = document.createElement("div");
+      item.className = "stop-item" + (picked[dirKey] && picked[dirKey].stop===s.stop ? " sel":"");
+      item.textContent = `${s.seq}. ${s.name}`;
+      item.onclick = ()=>{
+        picked[dirKey] = s;
+        renderList(dirKey, filter);
+        saveBtn.disabled = !(picked.outbound && picked.inbound);
+      };
+      listEl.appendChild(item);
+    });
+  }
+  renderList("outbound"); renderList("inbound");
+
+  body.querySelectorAll(".filterInput").forEach(inp=>{
+    inp.oninput = ()=> renderList(inp.dataset.dir, inp.value.trim());
+  });
+
+  saveBtn.onclick = ()=>{
+    const cfg = {
+      outbound:{stop:picked.outbound.stop, name:picked.outbound.name,
+        serviceType:setupData.outbound.serviceType, destLabel: setupData.outbound.route ? setupData.outbound.route.dest_tc : ""},
+      inbound:{stop:picked.inbound.stop, name:picked.inbound.name,
+        serviceType:setupData.inbound.serviceType, destLabel: setupData.inbound.route ? setupData.inbound.route.dest_tc : ""}
+    };
+    saveConfig(cfg);
+    showApp();
+  };
+}
+
+async function showSetup(){
+  document.getElementById("app").style.display = "none";
+  document.getElementById("setup").style.display = "block";
+  const body = document.getElementById("setupBody");
+  body.innerHTML = "載入班次資料中…";
+  try{
+    await buildSetupData();
+    renderSetup();
+  }catch(e){
+    body.innerHTML = `<div class="err">載入失敗，請檢查網絡後撳返轉按鈕重試。<br>(${e.message})</div>`;
+  }
+}
+
+// ---------- Main app ----------
+let refreshTimer = null;
+
+function minutesLabel(etaISO){
+  const mins = Math.round((new Date(etaISO) - Date.now())/60000);
+  if(mins <= 0) return {text:"到", soon:true};
+  return {text:String(mins), soon: mins<=3};
+}
+
+async function fetchEtaFor(cfgDir){
+  const data = await fetchJSON(`${BASE}/eta/${cfgDir.stop}/${ROUTE}/${cfgDir.serviceType}`);
+  const valid = (data||[]).filter(e=>e.eta);
+  valid.sort((a,b)=>a.eta_seq-b.eta_seq);
+  return valid.slice(0,2);
+}
+
+function renderBoard(container, title, stopName, etas, errMsg){
+  const board = document.createElement("div");
+  board.className = "board";
+  let slotsHtml = "";
+  if(errMsg){
+    slotsHtml = `<div class="err">${errMsg}</div>`;
+  } else if(etas.length === 0){
+    slotsHtml = `<div class="etas">
+      <div class="eta-slot empty"><div class="n">下一班</div><div class="mins">暫無班次</div></div>
+      <div class="eta-slot empty"><div class="n">再下一班</div><div class="mins">—</div></div>
+    </div>`;
+  } else {
+    const labels = ["下一班","再下一班"];
+    slotsHtml = `<div class="etas">` + [0,1].map(i=>{
+      if(!etas[i]) return `<div class="eta-slot empty"><div class="n">${labels[i]}</div><div class="mins">—</div></div>`;
+      const m = minutesLabel(etas[i].eta);
+      return `<div class="eta-slot"><div class="n">${labels[i]}</div>
+        <div class="mins mono ${m.soon?'soon':''}">${m.text}</div>
+        <div class="unit">${m.text==="到"?"":"分鐘"}</div></div>`;
+    }).join("") + `</div>`;
+  }
+  board.innerHTML = `<div class="dir-label">往 ${title}</div><div class="stop-name">${stopName}</div>${slotsHtml}`;
+  container.appendChild(board);
+}
+
+async function refreshBoards(){
+  const cfg = loadConfig();
+  if(!cfg) return;
+  const boards = document.getElementById("boards");
+  boards.innerHTML = "";
+
+  const jobs = [
+    {key:"outbound", cfgDir:cfg.outbound},
+    {key:"inbound", cfgDir:cfg.inbound}
+  ];
+
+  for(const job of jobs){
+    try{
+      const etas = await fetchEtaFor(job.cfgDir);
+      renderBoard(boards, job.cfgDir.destLabel || "", job.cfgDir.name, etas, null);
+    }catch(e){
+      renderBoard(boards, job.cfgDir.destLabel || "", job.cfgDir.name, [], "無法連接，稍後再試");
+    }
+  }
+
+  document.getElementById("updatedAt").textContent =
+    "更新於 " + new Date().toLocaleTimeString("zh-HK", {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+}
+
+function showApp(){
+  document.getElementById("setup").style.display = "none";
+  document.getElementById("app").style.display = "block";
+  refreshBoards();
+  if(refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(refreshBoards, 30000);
+}
+
+document.getElementById("gearBtn").onclick = ()=>{
+  if(refreshTimer) clearInterval(refreshTimer);
+  picked = {outbound:null, inbound:null};
+  showSetup();
+};
+document.getElementById("refreshBtn").onclick = refreshBoards;
+
+// ---------- Boot ----------
+(function boot(){
+  const cfg = loadConfig();
+  if(cfg) showApp(); else showSetup();
+})();
+</script>
+</body>
+</html>
